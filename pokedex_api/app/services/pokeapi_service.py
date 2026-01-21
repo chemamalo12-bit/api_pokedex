@@ -1,9 +1,7 @@
-from __future__ import annotations
-
-import logging
-from typing import Any, Optional
-
 import httpx
+import logging
+from typing import Dict, List
+from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -13,44 +11,64 @@ class ErrorPokeAPI(Exception):
 
 
 class ServicioPokeAPI:
+    BASE_URL = "https://pokeapi.co/api/v2"
 
-    def __init__(self, base_url: str = "https://pokeapi.co/api/v2", timeout_s: float = 10.0) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.timeout_s = timeout_s
-
-    async def _get_json(self, ruta: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        url = f"{self.base_url}{ruta}"
+    async def get_pokemon(self, identifier: str | int) -> Dict:
+        url = f"{self.BASE_URL}/pokemon/{identifier}"
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-                respuesta = await client.get(url, params=params)
-        except httpx.RequestError as exc:
-            logger.exception("Error de red llamando a PokeAPI: %s", exc)
-            raise ErrorPokeAPI("No se pudo conectar con PokeAPI") from exc
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(url)
 
-        if respuesta.status_code == 404:
-            raise ErrorPokeAPI("No encontrado en PokeAPI")
+            if response.status_code == 404:
+                raise ErrorPokeAPI("Pokémon no encontrado")
 
-        if respuesta.status_code >= 400:
-            logger.error("PokeAPI devolvió %s para %s", respuesta.status_code, url)
-            raise ErrorPokeAPI("Error de PokeAPI")
+            response.raise_for_status()
+            data = response.json()
+
+            logger.info(f"PokeAPI GET {url} -> {response.status_code}")
+
+            return data
+
+        except httpx.RequestError:
+            logger.error("Error de conexión con PokeAPI")
+            raise HTTPException(status_code=503, detail="PokeAPI no disponible")
+
+    async def search_pokemon(self, limit: int = 20, offset: int = 0) -> Dict:
+        url = f"{self.BASE_URL}/pokemon?limit={limit}&offset={offset}"
 
         try:
-            return respuesta.json()
-        except ValueError as exc:
-            logger.exception("Respuesta no JSON desde PokeAPI: %s", exc)
-            raise ErrorPokeAPI("Respuesta inválida de PokeAPI") from exc
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(url)
 
-    async def get_pokemon(self, id_o_nombre: str) -> dict[str, Any]:
+            response.raise_for_status()
+            logger.info(f"PokeAPI SEARCH {url}")
 
-        return await self._get_json(f"/pokemon/{id_o_nombre}")
+            return response.json()
 
-    async def search_pokemon(self, limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        except httpx.RequestError:
+            raise HTTPException(status_code=503, detail="PokeAPI no disponible")
 
-        limit = max(1, min(limit, 200))
-        offset = max(0, offset)
-        return await self._get_json("/pokemon", params={"limit": limit, "offset": offset})
+    async def get_pokemon_by_type(self, type_name: str) -> List[Dict]:
+        url = f"{self.BASE_URL}/type/{type_name}"
 
-    async def get_pokemon_by_type(self, tipo: str) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=10) as client:
+                response = await client.get(url)
 
-        return await self._get_json(f"/type/{tipo}")
+            if response.status_code == 404:
+                raise ErrorPokeAPI("Tipo no encontrado")
+
+            response.raise_for_status()
+            data = response.json()
+
+            return [
+                {
+                    "name": p["pokemon"]["name"],
+                    "url": p["pokemon"]["url"]
+                }
+                for p in data["pokemon"]
+            ]
+
+        except httpx.RequestError:
+            raise HTTPException(status_code=503, detail="PokeAPI no disponible")
